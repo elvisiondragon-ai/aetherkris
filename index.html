@@ -526,7 +526,7 @@ section {
 }
 .video-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 24px;
 }
 .video-card {
@@ -542,7 +542,7 @@ section {
 }
 .video-wrap {
   position: relative;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 9 / 16;
   background: #050505;
   overflow: hidden;
 }
@@ -1417,6 +1417,21 @@ footer a:hover {
       </div>
       <a id="gw-pay-link" href="#" target="_blank" rel="noreferrer" class="btn-primary" style="width:100%; margin-bottom:10px;">Buka Halaman Pembayaran</a>
       <button type="button" id="btn-wa-confirm-gw" class="btn-secondary" style="width:100%;">Konfirmasi ke VIP Concierge</button>
+      <p style="font-size:11px; color:var(--text-muted); margin-top:12px;">Menunggu konfirmasi otomatis dari Tripay...</p>
+    </div>
+
+    <!-- Paid Success Popup -->
+    <div id="checkout-paid" style="display:none; text-align:center; padding:12px 0 4px;">
+      <div style="width:64px; height:64px; border-radius:50%; background:rgba(34,197,94,0.12); border:1px solid #22C55E; display:grid; place-items:center; margin:0 auto 18px; color:#22C55E;">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="20 6 9 17 4 12"/></svg>
+      </div>
+      <p style="font-family:var(--font-mono); font-size:11px; color:#22C55E; letter-spacing:0.16em; margin-bottom:8px;">PEMBAYARAN TERVERIFIKASI (PAID)</p>
+      <h4 style="font-family:var(--font-display); font-size:1.4rem; color:#FFFFFF; margin-bottom:10px;">Akses Aether Pulse Aktif</h4>
+      <p style="font-size:0.9rem; color:var(--text-secondary); line-height:1.7; margin-bottom:18px;">
+        Pembayaran Anda sebesar <strong style="color:var(--gold);">Rp 2.900.000</strong> telah kami terima. Notifikasi resmi juga dikirim ke email &amp; WhatsApp Anda.
+      </p>
+      <p id="paid-countdown" style="font-family:var(--font-mono); font-size:12px; color:var(--gold); margin-bottom:16px;">Mengalihkan ke WhatsApp VIP Concierge dalam 3 detik...</p>
+      <a id="btn-paid-wa-now" href="#" target="_blank" rel="noreferrer" class="btn-primary" style="width:100%;">Buka WhatsApp VIP Concierge Sekarang</a>
     </div>
   </div>
 </div>
@@ -1557,6 +1572,22 @@ caseStudies.forEach((item, idx) => {
   vid.addEventListener('ended', () => { ov.style.display = 'flex'; });
   vid.addEventListener('play', () => { ov.style.display = 'none'; });
 });
+
+// Lazy-preload videos as user scrolls near them so clicking Play starts immediately
+const videoLazyObserver = new IntersectionObserver((entries) => {
+  entries.forEach(entry => {
+    if (entry.isIntersecting) {
+      const vid = entry.target.querySelector('video');
+      if (vid && !vid.getAttribute('src') && vid.dataset.src) {
+        vid.preload = 'auto';
+        vid.setAttribute('src', vid.dataset.src);
+      }
+      videoLazyObserver.unobserve(entry.target);
+    }
+  });
+}, { rootMargin: '500px 0px' });
+
+document.querySelectorAll('.video-card').forEach(card => videoLazyObserver.observe(card));
 
 // Category Filter
 document.getElementById('video-tabs').addEventListener('click', (e) => {
@@ -1729,6 +1760,70 @@ const TRIPAY_URL = 'https://nlrgdhpmsittuwiiindq.supabase.co/functions/v1/tripay
 
 let applicant = { name: '', wa: '', role: '', bottleneck: '' };
 let selectedPayMethod = 'QRIS';
+let paymentPollTimer = null;
+let paidRedirectTimer = null;
+
+function stopPaymentPolling() {
+  if (paymentPollTimer) { clearInterval(paymentPollTimer); paymentPollTimer = null; }
+  if (paidRedirectTimer) { clearTimeout(paidRedirectTimer); paidRedirectTimer = null; }
+}
+
+function showPaidSuccessPopup(ref, email, method) {
+  stopPaymentPolling();
+  const waMsg = `Halo VIP Concierge Aether eL Vision, pembayaran Aether Pulse saya sudah TERVERIFIKASI (PAID) via ${method} (Ref: ${ref}).\n\nNama: ${applicant.name}\nProfil: ${applicant.role}\nEmail: ${email}\nFokus 30 Hari: ${applicant.bottleneck}`;
+  const waUrl = `https://wa.me/${WA_CONCIERGE}?text=${encodeURIComponent(waUrlSafe(waMsg))}`;
+
+  if (typeof fbq === 'function') {
+    fbq('track', 'Purchase', { value: AETHER_PRICE, currency: 'IDR' }, { eventID: ref });
+  }
+
+  document.getElementById('checkout-step-1').style.display = 'none';
+  document.getElementById('checkout-bca').style.display = 'none';
+  document.getElementById('checkout-gateway').style.display = 'none';
+  document.getElementById('checkout-paid').style.display = 'block';
+  document.getElementById('btn-paid-wa-now').href = waUrl;
+
+  let sec = 3;
+  const cdEl = document.getElementById('paid-countdown');
+  cdEl.textContent = `Mengalihkan ke WhatsApp VIP Concierge dalam ${sec} detik...`;
+  const tick = setInterval(() => {
+    sec -= 1;
+    if (sec > 0) {
+      cdEl.textContent = `Mengalihkan ke WhatsApp VIP Concierge dalam ${sec} detik...`;
+    } else {
+      clearInterval(tick);
+      cdEl.textContent = 'Mengalihkan ke WhatsApp VIP Concierge...';
+      window.location.href = waUrl;
+    }
+  }, 1000);
+}
+
+function waUrlSafe(str) {
+  return str;
+}
+
+function startPaymentPolling(ref, email, method) {
+  stopPaymentPolling();
+  if (!ref || ref === '-') return;
+  paymentPollTimer = setInterval(async () => {
+    try {
+      const res = await fetch(
+        `https://nlrgdhpmsittuwiiindq.supabase.co/rest/v1/global_product?tripay_reference=eq.${encodeURIComponent(ref)}&select=status`,
+        {
+          headers: {
+            'apikey': SUPABASE_ANON_KEY,
+            'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+          }
+        }
+      );
+      if (!res.ok) return;
+      const rows = await res.json();
+      if (Array.isArray(rows) && rows[0]?.status === 'PAID') {
+        showPaidSuccessPopup(ref, email, method);
+      }
+    } catch (_) {}
+  }, 3000);
+}
 
 const modal = document.getElementById('checkout-modal');
 const form = document.getElementById('aether-form');
@@ -1745,9 +1840,11 @@ form.addEventListener('submit', (e) => {
 
   document.getElementById('checkout-summary').textContent =
     `${applicant.name} (${applicant.role}) • Aether Pulse Rp 2.900.000/bulan`;
+  stopPaymentPolling();
   document.getElementById('checkout-step-1').style.display = 'block';
   document.getElementById('checkout-bca').style.display = 'none';
   document.getElementById('checkout-gateway').style.display = 'none';
+  document.getElementById('checkout-paid').style.display = 'none';
   document.getElementById('gw-qris-box').style.display = 'none';
   document.getElementById('gw-va-box').style.display = 'none';
   document.getElementById('gw-pay-link').style.display = 'inline-flex';
@@ -1770,8 +1867,8 @@ form.addEventListener('submit', (e) => {
   }).catch(() => {});
 });
 
-document.getElementById('close-checkout').addEventListener('click', () => modal.classList.remove('open'));
-modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
+document.getElementById('close-checkout').addEventListener('click', () => { stopPaymentPolling(); modal.classList.remove('open'); });
+modal.addEventListener('click', (e) => { if (e.target === modal) { stopPaymentPolling(); modal.classList.remove('open'); } });
 
 document.getElementById('pay-methods').addEventListener('click', (e) => {
   const opt = e.target.closest('.pay-opt');
@@ -1860,6 +1957,7 @@ document.getElementById('btn-process-aether').addEventListener('click', async ()
       const msg = `Halo VIP Concierge Aether eL Vision, saya telah memproses pembayaran Aether Pulse via ${selectedPayMethod} (Ref: ${ref}).\n\nNama: ${applicant.name}\nProfil: ${applicant.role}\nEmail: ${email}`;
       window.open(`https://wa.me/${WA_CONCIERGE}?text=${encodeURIComponent(msg)}`, '_blank');
     };
+    startPaymentPolling(ref, email, selectedPayMethod);
   } catch (err) {
     alert('Terjadi kendala gateway: ' + err.message + '. Silakan gunakan Transfer Manual BCA atau hubungi VIP Concierge.');
   } finally {
